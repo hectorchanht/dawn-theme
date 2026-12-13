@@ -1,6 +1,6 @@
 {
   "dependencies": {},
-  "description": "Any-theme support for Dawn Studio apps: localStorage persistence, theme attribute + theme-color sync, follow-OS-preference, FOUC-prevention head script. Vanilla, zero deps.",
+  "description": "Any-theme support for Dawn Studio apps: pluggable persistence (localStorage default), theme attribute + theme-color sync, follow-OS-preference, FOUC-prevention head script. Vanilla, zero deps.",
   "devDependencies": {
     "typescript": "^5.6.0",
     "vitest": "^2.1.0"
@@ -34,10 +34,11 @@
   },
   "scripts": {
     "build": "tsc -p tsconfig.json",
-    "prepublishOnly": "npm run build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "check:config-surface": "npx -y -p github:hectorchanht/dawn-test-kit#543b7b8 dawn-config-surface .",
+    "prepublishOnly": "npm run build && npm test && npm run check:config-surface"
   },
   "type": "module",
   "types": "./dist/index.d.ts",
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

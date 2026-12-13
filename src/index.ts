@@ -30,21 +30,50 @@ export interface SystemThemeQueries {
 	lightQuery?: string;
 }
 
+/** Default prefers-color-scheme queries used by `followSystem: true`. */
+export const DEFAULT_SYSTEM_THEME_QUERIES: Readonly<Required<SystemThemeQueries>> =
+	Object.freeze({
+		darkQuery: "(prefers-color-scheme: dark)",
+		lightQuery: "(prefers-color-scheme: light)",
+	});
+
+/** Which theme the OS dark / light preference maps to. */
+export interface SystemThemeMap {
+	/** Theme for OS dark. @default "dark" (when in the list, else themes[0]) */
+	dark?: Theme;
+	/** Theme for OS light. @default "light" (when in the list, else themes[1] ?? themes[0]) */
+	light?: Theme;
+}
+
+/**
+ * Where the chosen theme persists. `getItem` / `setItem` match the Web
+ * Storage API, so `sessionStorage` or any wrapper works as-is.
+ */
+export interface ThemeStorage {
+	getItem(key: string): string | null;
+	setItem(key: string, value: string): void;
+	/**
+	 * JS expression the inline head script evaluates to read the stored
+	 * theme; the storage key is in scope as `k`. Required for
+	 * `themeInitScript` with a custom storage (it cannot call your object).
+	 * Example (cookie): `(document.cookie.match(new RegExp("(?:^|; )"+k+"=([^;]*)"))||[])[1]||null`
+	 */
+	inlineRead?: string;
+}
+
 export interface ThemeOptions {
-	/** localStorage key. @default "dawn-theme" */
+	/** Storage key. @default "dawn-theme" */
 	storageKey?: string;
-	/** Theme attribute on <html>. @default "data-theme" */
+	/** Theme attribute on the root element. @default "data-theme" */
 	attribute?: string;
 	/** Allowed theme names (cycle order for nextTheme). @default ["dark", "light"] */
 	themes?: string[];
 	/** Fallback theme. @default "dark" (or themes[0] when custom) */
 	defaultTheme?: string;
 	/**
-	 * Follow the OS preference when nothing is stored: system dark → the
-	 * "dark" entry if present, else themes[0]; system light → the "light"
-	 * entry if present, else themes[1] ?? themes[0]. `true` uses the default
-	 * prefers-color-scheme queries; pass an object for custom queries.
-	 * @default false
+	 * Follow the OS preference when nothing is stored (mapping: `systemMap`).
+	 * `true` uses DEFAULT_SYSTEM_THEME_QUERIES; pass an object for custom
+	 * queries. @default false
 	 */
 	followSystem?: boolean | SystemThemeQueries;
 	/** Browser chrome color per theme (theme-color meta). @default { dark: "#000000", light: "#ffffff" } */
@@ -55,14 +84,54 @@ export interface ThemeOptions {
 	 */
 	favicon?: Record<string, string> | null;
 	/**
-	 * CSS color-scheme per theme. @default inferred from the name
-	 * (contains "dark"/"oled"/"night"/"black" → "dark", else "light").
-	 * Example: { sepia: "light", oled: "dark" }
+	 * CSS color-scheme per theme. @default {} (inferred from the name via
+	 * `darkNamePattern`). Example: { sepia: "light", oled: "dark" }
 	 */
 	colorSchemes?: Record<string, string>;
+	/** Selector of the element whose `content` gets the theme color. @default 'meta[name="theme-color"]' */
+	themeColorSelector?: string;
+	/** Selector of the element whose `href` gets the favicon. @default 'link[rel="icon"]' */
+	faviconSelector?: string;
+	/**
+	 * Element that carries the theme attribute + color-scheme (or a getter
+	 * for it). @default null (= document.documentElement). The inline head
+	 * script can only target <html>, so themeInitScript rejects a custom root.
+	 */
+	root?: Element | (() => Element | null) | null;
+	/** OS dark / light → theme name. A name not in `themes` falls back to the positional rule. @default { dark: "dark", light: "light" } */
+	systemMap?: SystemThemeMap;
+	/** Theme names matching this get color-scheme "dark" (unless in colorSchemes). @default /dark|oled|night|black/i */
+	darkNamePattern?: RegExp;
+	/** Persistence adapter. @default null (= window.localStorage) */
+	storage?: ThemeStorage | null;
 	/** Called by applyTheme after the theme is applied. */
 	onChange?: (theme: Theme) => void;
 }
+
+/**
+ * Every option default, frozen; the code reads these (no second copy).
+ * `onChange` has no default (undefined).
+ */
+export const DEFAULT_THEME_OPTIONS = Object.freeze({
+	storageKey: "dawn-theme",
+	attribute: "data-theme",
+	themes: DEFAULT_THEMES,
+	defaultTheme: DEFAULT_THEME,
+	followSystem: false as boolean | SystemThemeQueries,
+	colors: Object.freeze({ dark: "#000000", light: "#ffffff" }) as Readonly<
+		Record<string, string>
+	>,
+	favicon: null as Readonly<Record<string, string>> | null,
+	colorSchemes: Object.freeze({}) as Readonly<Record<string, string>>,
+	themeColorSelector: 'meta[name="theme-color"]',
+	faviconSelector: 'link[rel="icon"]',
+	root: null as ThemeOptions["root"],
+	systemMap: Object.freeze({ dark: DARK, light: LIGHT }) as Readonly<
+		Required<SystemThemeMap>
+	>,
+	darkNamePattern: /dark|oled|night|black/i as RegExp,
+	storage: null as ThemeStorage | null,
+});
 
 interface ResolvedOptions {
 	storageKey: string;
@@ -70,27 +139,74 @@ interface ResolvedOptions {
 	themes: string[];
 	defaultTheme: string;
 	followSystem: boolean | SystemThemeQueries;
-	colors: Record<string, string>;
-	favicon: Record<string, string> | null;
-	colorSchemes: Record<string, string>;
+	colors: Readonly<Record<string, string>>;
+	favicon: Readonly<Record<string, string>> | null;
+	colorSchemes: Readonly<Record<string, string>>;
+	themeColorSelector: string;
+	faviconSelector: string;
+	root: ThemeOptions["root"];
+	systemMap: SystemThemeMap;
+	darkNamePattern: RegExp;
+	storage: ThemeStorage | null;
 	onChange?: (theme: Theme) => void;
 }
 
 function resolveOpts(o: ThemeOptions = {}): ResolvedOptions {
-	const themes = o.themes && o.themes.length > 0 ? o.themes : DEFAULT_THEMES;
+	const D = DEFAULT_THEME_OPTIONS;
+	const themes = o.themes && o.themes.length > 0 ? o.themes : D.themes;
 	return {
-		storageKey: o.storageKey ?? "dawn-theme",
-		attribute: o.attribute ?? "data-theme",
+		storageKey: o.storageKey ?? D.storageKey,
+		attribute: o.attribute ?? D.attribute,
 		themes,
 		defaultTheme:
 			o.defaultTheme && themes.includes(o.defaultTheme)
 				? o.defaultTheme
-				: (themes[0] ?? DEFAULT_THEME),
-		followSystem: o.followSystem ?? false,
-		colors: o.colors ?? { dark: "#000000", light: "#ffffff" },
-		favicon: o.favicon ?? null,
-		colorSchemes: o.colorSchemes ?? {},
+				: (themes[0] ?? D.defaultTheme),
+		followSystem: o.followSystem ?? D.followSystem,
+		colors: o.colors ?? D.colors,
+		favicon: o.favicon ?? D.favicon,
+		colorSchemes: o.colorSchemes ?? D.colorSchemes,
+		themeColorSelector: o.themeColorSelector ?? D.themeColorSelector,
+		faviconSelector: o.faviconSelector ?? D.faviconSelector,
+		root: o.root ?? D.root,
+		systemMap: { ...D.systemMap, ...o.systemMap },
+		darkNamePattern: o.darkNamePattern ?? D.darkNamePattern,
+		storage: o.storage ?? D.storage,
 		onChange: o.onChange,
+	};
+}
+
+/** Root element: custom root/getter, else <html>. Throws only when no document (callers guard). */
+function rootEl(c: ResolvedOptions): Element | null {
+	const r = c.root;
+	if (typeof r === "function") return r();
+	return r ?? document.documentElement;
+}
+
+function storageOf(c: ResolvedOptions): ThemeStorage {
+	return c.storage ?? window.localStorage;
+}
+
+/** System dark → theme: systemMap.dark when allowed, else themes[0]. */
+function systemDarkTheme(c: ResolvedOptions): Theme {
+	const m = c.systemMap.dark;
+	return m != null && c.themes.includes(m) ? m : (c.themes[0] ?? DEFAULT_THEME);
+}
+
+/** System light → theme: systemMap.light when allowed, else themes[1] ?? themes[0]. */
+function systemLightTheme(c: ResolvedOptions): Theme {
+	const m = c.systemMap.light;
+	return m != null && c.themes.includes(m)
+		? m
+		: (c.themes[1] ?? c.themes[0] ?? DEFAULT_THEME);
+}
+
+function systemQueries(c: ResolvedOptions): Required<SystemThemeQueries> {
+	const q: SystemThemeQueries =
+		typeof c.followSystem === "object" ? c.followSystem : {};
+	return {
+		darkQuery: q.darkQuery ?? DEFAULT_SYSTEM_THEME_QUERIES.darkQuery,
+		lightQuery: q.lightQuery ?? DEFAULT_SYSTEM_THEME_QUERIES.lightQuery,
 	};
 }
 
@@ -127,7 +243,8 @@ export function nextTheme(
 function colorSchemeFor(t: string, c: ResolvedOptions): string {
 	const mapped = c.colorSchemes[t];
 	if (mapped) return mapped;
-	return /dark|oled|night|black/i.test(t) ? "dark" : "light";
+	c.darkNamePattern.lastIndex = 0;
+	return c.darkNamePattern.test(t) ? "dark" : "light";
 }
 
 /**
@@ -140,17 +257,10 @@ function systemTheme(c: ResolvedOptions): Theme | null {
 	if (!c.followSystem) return null;
 	if (typeof window === "undefined" || typeof window.matchMedia !== "function")
 		return null;
-	const q: SystemThemeQueries =
-		typeof c.followSystem === "object" ? c.followSystem : {};
-	const darkQuery = q.darkQuery ?? "(prefers-color-scheme: dark)";
-	const lightQuery = q.lightQuery ?? "(prefers-color-scheme: light)";
+	const { darkQuery, lightQuery } = systemQueries(c);
 	try {
-		if (window.matchMedia(darkQuery).matches)
-			return c.themes.includes(DARK) ? DARK : (c.themes[0] ?? DEFAULT_THEME);
-		if (window.matchMedia(lightQuery).matches)
-			return c.themes.includes(LIGHT)
-				? LIGHT
-				: (c.themes[1] ?? c.themes[0] ?? DEFAULT_THEME);
+		if (window.matchMedia(darkQuery).matches) return systemDarkTheme(c);
+		if (window.matchMedia(lightQuery).matches) return systemLightTheme(c);
 	} catch {
 		return null;
 	}
@@ -164,7 +274,7 @@ function systemTheme(c: ResolvedOptions): Theme | null {
 export function resolveInitialTheme(o: ThemeOptions = {}): Theme {
 	const c = resolveOpts(o);
 	try {
-		const stored = window.localStorage.getItem(c.storageKey);
+		const stored = storageOf(c).getItem(c.storageKey);
 		if (stored && c.themes.includes(stored)) return stored;
 		const sys = systemTheme(c);
 		if (sys) return sys;
@@ -178,8 +288,14 @@ export function resolveInitialTheme(o: ThemeOptions = {}): Theme {
 export function readTheme(o: ThemeOptions = {}): Theme {
 	const c = resolveOpts(o);
 	if (typeof document === "undefined") return c.defaultTheme;
+	let el: Element | null = null;
+	try {
+		el = rootEl(c);
+	} catch {
+		/* custom root getter threw: treat as missing */
+	}
 	return parseTheme(
-		document.documentElement.getAttribute(c.attribute),
+		el?.getAttribute(c.attribute),
 		c.themes,
 		c.defaultTheme,
 	);
@@ -193,20 +309,22 @@ export function readTheme(o: ThemeOptions = {}): Theme {
 export function applyTheme(t: Theme, o: ThemeOptions = {}): void {
 	const c = resolveOpts(o);
 	try {
-		const root = document.documentElement;
-		root.setAttribute(c.attribute, t);
-		root.style.colorScheme = colorSchemeFor(t, c);
+		const root = rootEl(c);
+		if (root) {
+			root.setAttribute(c.attribute, t);
+			(root as HTMLElement).style.colorScheme = colorSchemeFor(t, c);
+		}
 		const col = c.colors[t] ?? c.colors[c.defaultTheme];
 		if (col) {
 			document
-				.querySelector('meta[name="theme-color"]')
+				.querySelector(c.themeColorSelector)
 				?.setAttribute("content", col);
 		}
 		const fav = c.favicon?.[t];
 		if (fav) {
-			document.querySelector('link[rel="icon"]')?.setAttribute("href", fav);
+			document.querySelector(c.faviconSelector)?.setAttribute("href", fav);
 		}
-		window.localStorage.setItem(c.storageKey, t);
+		storageOf(c).setItem(c.storageKey, t);
 		try {
 			c.onChange?.(t);
 		} catch {
@@ -224,50 +342,51 @@ export function applyTheme(t: Theme, o: ThemeOptions = {}): void {
  *
  *   <script dangerouslySetInnerHTML={{ __html: themeInitScript() }} />
  *
- * Accepts the same options (themes, defaultTheme, followSystem via
- * matchMedia, custom attribute).
+ * Accepts the same options. Two can't be inlined and throw here (a build /
+ * SSR-time error, never at runtime): a custom `root` (before first paint only
+ * <html> exists), and a custom `storage` without `inlineRead`.
  */
 export function themeInitScript(o: ThemeOptions = {}): string {
 	const c = resolveOpts(o);
+	if (c.root != null)
+		throw new Error(
+			"@dawn-studio/theme: themeInitScript cannot target a custom `root` (only <html> exists before first paint); omit `root` for the head script",
+		);
+	if (c.storage != null && !c.storage.inlineRead)
+		throw new Error(
+			"@dawn-studio/theme: themeInitScript needs `storage.inlineRead` (a JS expression reading key `k`) to use a custom storage",
+		);
+	const read = c.storage?.inlineRead ?? "localStorage.getItem(k)";
 	const key = JSON.stringify(c.storageKey);
 	const attr = JSON.stringify(c.attribute);
 	const themes = JSON.stringify(c.themes);
 	const fallback = JSON.stringify(c.defaultTheme);
-	const mapDark = JSON.stringify(
-		c.themes.includes(DARK) ? DARK : (c.themes[0] ?? DEFAULT_THEME),
-	);
-	const mapLight = JSON.stringify(
-		c.themes.includes(LIGHT)
-			? LIGHT
-			: (c.themes[1] ?? c.themes[0] ?? DEFAULT_THEME),
-	);
+	const mapDark = JSON.stringify(systemDarkTheme(c));
+	const mapLight = JSON.stringify(systemLightTheme(c));
 	const cs: Record<string, string> = {};
 	for (const t of c.themes) cs[t] = colorSchemeFor(t, c);
 	const colorSchemes = JSON.stringify(cs);
 	const colors = JSON.stringify(c.colors);
 	const favicons = JSON.stringify(c.favicon ?? {});
-	const q: SystemThemeQueries =
-		typeof c.followSystem === "object" ? c.followSystem : {};
-	const darkQuery = JSON.stringify(q.darkQuery ?? "(prefers-color-scheme: dark)");
-	const lightQuery = JSON.stringify(
-		q.lightQuery ?? "(prefers-color-scheme: light)",
-	);
+	const { darkQuery, lightQuery } = systemQueries(c);
+	const metaSel = JSON.stringify(c.themeColorSelector);
+	const favSel = JSON.stringify(c.faviconSelector);
 	const systemPick = c.followSystem
 		? `var mm=window.matchMedia;` +
-			`t=(mm&&mm(${darkQuery}).matches)?${mapDark}:` +
-			`(mm&&mm(${lightQuery}).matches)?${mapLight}:${fallback};`
+			`t=(mm&&mm(${JSON.stringify(darkQuery)}).matches)?${mapDark}:` +
+			`(mm&&mm(${JSON.stringify(lightQuery)}).matches)?${mapLight}:${fallback};`
 		: `t=${fallback};`;
 	return (
-		`try{var t=localStorage.getItem(${key});` +
+		`try{var k=${key};var t=(${read});` +
 		`if(${themes}.indexOf(t)<0){` +
 		systemPick +
 		`}` +
 		`var r=document.documentElement;r.setAttribute(${attr},t);` +
 		`r.style.colorScheme=(${colorSchemes}[t]||"light");` +
-		`var m=document.querySelector('meta[name="theme-color"]');` +
+		`var m=document.querySelector(${metaSel});` +
 		`if(m){var col=(${colors}[t]||${colors}[${fallback}]);if(col)m.setAttribute("content",col);}` +
 		`var fav=(${favicons}[t]);` +
-		`if(fav){var l=document.querySelector('link[rel="icon"]');if(l)l.href=fav;}` +
+		`if(fav){var l=document.querySelector(${favSel});if(l)l.setAttribute("href",fav);}` +
 		`}catch(e){}`
 	);
 }
