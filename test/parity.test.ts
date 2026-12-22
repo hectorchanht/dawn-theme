@@ -7,6 +7,7 @@ import { describe, it, expect, vi, afterEach } from "vitest";
 import {
 	applyTheme,
 	DEFAULT_THEMES,
+	readTheme,
 	resolveInitialTheme,
 	themeInitScript,
 	type ThemeOptions,
@@ -133,6 +134,17 @@ describe("head script and JS API paint the same page", () => {
 		expect(viaScript({}, { stored: p.store.get("dawn-theme") }).attrs["data-theme"]).toBe("light");
 	});
 
+	it("readTheme reads the configured attribute, whoever wrote it", () => {
+		const o: ThemeOptions = { attribute: "data-bs-theme" };
+		page();
+		applyTheme("light", o);
+		expect(readTheme(o)).toBe("light");
+		expect(readTheme()).toBe("dark"); // data-theme was never set
+		page({ stored: "light" });
+		new Function(themeInitScript(o))();
+		expect(readTheme(o)).toBe("light");
+	});
+
 	it("the cookie inlineRead from the ThemeStorage docs works", () => {
 		const o: ThemeOptions = {
 			storage: {
@@ -167,6 +179,20 @@ describe("optional DOM parts never block persistence or onChange", () => {
 		expect(p.attrs["data-theme"]).toBe("light");
 		expect(p.store.get("dawn-theme")).toBe("light");
 		expect(onChange.mock.calls).toEqual([["light"]]);
+	});
+
+	// BUG (low): an invalid selector makes querySelector throw before setItem, so
+	// the theme shows but is neither saved nor reported. A selector that merely
+	// matches nothing is fine (cases above).
+	it.fails("invalid themeColorSelector still persists the theme", () => {
+		const p = page();
+		const query = document.querySelector;
+		document.querySelector = ((sel: string) => {
+			if (sel === "meta[") throw new SyntaxError("not a valid selector");
+			return query(sel);
+		}) as typeof document.querySelector;
+		applyTheme("light", { themeColorSelector: "meta[" });
+		expect(p.store.get("dawn-theme")).toBe("light");
 	});
 
 	it("no colour for the theme or the default → meta left untouched", () => {
